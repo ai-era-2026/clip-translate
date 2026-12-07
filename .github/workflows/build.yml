@@ -48,6 +48,12 @@ jobs:
               src-tauri/target/release/bundle/nsis/*.exe
             artifact: ClipTranslate-windows
     runs-on: ${{ matrix.os }}
+    env:
+      # Optional Windows code signing with Azure Artifact Signing (formerly Trusted Signing).
+      # Without these secrets the Windows build is simply unsigned. See README.
+      AZURE_CLIENT_ID: ${{ matrix.os == 'windows-latest' && secrets.AZURE_CLIENT_ID || '' }}
+      AZURE_CLIENT_SECRET: ${{ matrix.os == 'windows-latest' && secrets.AZURE_CLIENT_SECRET || '' }}
+      AZURE_TENANT_ID: ${{ matrix.os == 'windows-latest' && secrets.AZURE_TENANT_ID || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,7 +67,45 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+
+      - name: Set up Windows code signing
+        if: matrix.os == 'windows-latest' && env.AZURE_CLIENT_ID != ''
+        shell: pwsh
+        env:
+          SIGN_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          SIGN_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          foreach ($name in 'SIGN_ENDPOINT', 'SIGN_ACCOUNT', 'SIGN_PROFILE') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              throw "Repository variable AZURE_$($name -replace 'SIGN_', 'SIGNING_') is not set."
+            }
+          }
+          cargo install artifact-signing-cli --locked
+          # Tauri merges tauri.windows.conf.json into the config on Windows builds and
+          # runs signCommand on the app exe and on both installers.
+          $cmd = "artifact-signing-cli -e $env:SIGN_ENDPOINT -a $env:SIGN_ACCOUNT -c $env:SIGN_PROFILE -d ClipTranslate %1"
+          @{ bundle = @{ windows = @{ signCommand = $cmd } } } |
+            ConvertTo-Json -Depth 5 |
+            Set-Content -Encoding utf8 src-tauri/tauri.windows.conf.json
+          Get-Content src-tauri/tauri.windows.conf.json
+
       - run: npm run tauri build -- ${{ matrix.args }}
+
+      - name: Verify Windows signatures
+        if: matrix.os == 'windows-latest' && env.AZURE_CLIENT_ID != ''
+        shell: pwsh
+        run: |
+          $files = @(Get-Item src-tauri/target/release/clip-translate.exe) +
+                   @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi) +
+                   @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
+          $bad = 0
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            Write-Host "$($f.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { throw "$bad file(s) are not validly signed" }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

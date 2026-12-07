@@ -12,7 +12,7 @@
 - **英文朗读：** 用系统自带语音（Mac 的系统语音、Windows 的 SAPI/OneCore 语音），可以选声音、调语速，也可以翻译后自动朗读。单词、整句、例句和搭配都能点 🔊 朗读。
 - **托盘常驻：** 关闭窗口只是隐藏，程序继续在托盘运行；按 `Esc` 也能隐藏。支持开机自启。
 
-接下来的阶段：生词本（SQLite）+ SM-2 间隔复习、每日复习提醒、CSV/Anki 导出、学习统计、安装包签名。
+接下来的阶段：生词本（SQLite）+ SM-2 间隔复习、每日复习提醒、CSV/Anki 导出、学习统计、macOS 签名公证。
 
 ## 使用前准备：API Key
 
@@ -74,10 +74,56 @@ npm run typecheck
 
 ## 未签名安装包的提示
 
-目前安装包还没有做代码签名：
+默认构建出来的安装包没有代码签名：
 
 - **macOS：** 第一次打开时右键点 App 选「打开」，或者运行 `xattr -cr /Applications/ClipTranslate.app`。
 - **Windows：** SmartScreen 弹出提示时点「更多信息」→「仍要运行」。
+- **Windows 11 开了「智能应用控制」（Smart App Control）时：** 未签名的程序会被直接拦截，没有「仍要运行」。要么给程序签名（见下一节），要么在「设置 → 隐私和安全性 → Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置」里把它关掉。
+
+## Windows 代码签名（可选）
+
+CI 已经内置了 [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/quickstart)（原名 Trusted Signing）的签名步骤。仓库里配好下面的 Secrets 和 Variables 后，Windows 构建会自动给 `clip-translate.exe`、`.msi` 和 NSIS `.exe` 签名，并检查签名是否有效；没配就照常构建未签名的包。
+
+> **先确认能不能申请：** 公共信任证书只对以下申请人开放：个人开发者需要在**美国或加拿大**；公司需要注册在美国、加拿大、欧盟、英国、澳大利亚、新西兰、日本、韩国、新加坡、瑞士、挪威或以色列。中国大陆的个人和公司目前都不在名单里，这种情况需要改用传统 CA（如 Certum、Sectigo、DigiCert）的代码签名证书，CI 要另外接入。
+
+### 1. 在 Azure 里准备
+
+1. 注册 Azure 订阅，在「订阅 → 资源提供程序」里注册 `Microsoft.CodeSigning`。
+2. 创建 **Artifact Signing 帐户**，选一个区域（记下它的 Endpoint，例如 East US 是 `https://eus.codesigning.azure.net`），价格层选 Basic 就够。
+3. 在帐户的「Identity validations」里提交身份验证（个人选 Individual Developer，公司选 Organization，类型选 Public），一般需要 1 到 30 个工作日。
+4. 验证通过后，在「Certificate profiles」里创建一个 **Public Trust** 类型的证书配置，记下名字。
+5. 在 Microsoft Entra ID 里新建一个「应用注册」，给它创建一个客户端密码；然后在 Artifact Signing 帐户（或证书配置）的「访问控制 (IAM)」里，把签名角色（Artifact Signing Certificate Profile Signer）分配给这个应用。
+
+### 2. 在 GitHub 仓库里配置
+
+在仓库的 **Settings → Secrets and variables → Actions** 里添加：
+
+| 类型 | 名称 | 内容 |
+| --- | --- | --- |
+| Secret | `AZURE_CLIENT_ID` | 应用注册的「应用程序(客户端) ID」 |
+| Secret | `AZURE_CLIENT_SECRET` | 应用注册的客户端密码 |
+| Secret | `AZURE_TENANT_ID` | 「目录(租户) ID」 |
+| Variable | `AZURE_SIGNING_ENDPOINT` | 帐户的 Endpoint，例如 `https://eus.codesigning.azure.net` |
+| Variable | `AZURE_SIGNING_ACCOUNT` | Artifact Signing 帐户名 |
+| Variable | `AZURE_SIGNING_PROFILE` | 证书配置名 |
+
+配好后重新运行一次 Build 工作流即可。在 Windows 上右键安装包 →「属性 →数字签名」能看到签名者。
+
+### 本地签名
+
+在 Windows 上本地打包时，安装 `cargo install artifact-signing-cli`，设置上面三个 `AZURE_*` 环境变量，再新建 `src-tauri/tauri.windows.conf.json`（已加入 .gitignore）：
+
+```json
+{
+  "bundle": {
+    "windows": {
+      "signCommand": "artifact-signing-cli -e https://eus.codesigning.azure.net -a 帐户名 -c 证书配置名 -d ClipTranslate %1"
+    }
+  }
+}
+```
+
+然后照常 `npm run tauri build`。
 
 ## 项目结构
 
